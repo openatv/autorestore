@@ -66,7 +66,7 @@ static lv_obj_t *fill;
 static lv_obj_t *sub_fill;
 static lv_obj_t *frame;
 
-static time_t started;
+static uint32_t started;  /* Monotonic, the wall clock jumps when chronyd sets it. */
 static int percent;
 static int sub_percent = -1;  /* Without a step within the phase. */
 static long shown_seconds = -1;
@@ -264,8 +264,8 @@ static void build(void)
 static void draw(int force)
 {
 	char text[16];
-	long seconds = (long)(time(NULL) - started);
 	uint32_t now = milliseconds();
+	long seconds = (long)((now - started) / 1000);
 	if (fail_shown && (int32_t)(failed_until - now) <= 0)
 		dirty = 1;  /* Back to the latest text. */
 	if (!display || (!force && !dirty && seconds == shown_seconds) || (!force && now - drawn_at < REDRAW_MS))
@@ -291,7 +291,7 @@ static void draw(int force)
 int init_framebuffer(void)
 {
 	int text_height;
-	started = time(NULL);
+	started = milliseconds();
 	fb_fd = open("/dev/fb0", O_RDWR);
 	if (fb_fd < 0) {
 		perror("/dev/fb0");
