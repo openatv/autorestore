@@ -316,6 +316,9 @@ progress_opkg_update() {
     feeds=$(cat /etc/opkg/*.conf 2>/dev/null | grep -c '^src')
     [ "$feeds" -gt 0 ] && progress_sub 0
 
+    # The reader only names the feed; the loop below moves the bar, so it never goes back.
+    feedfile=/tmp/fastrestore_feed
+    rm -f "$feedfile"
     (
         n=0
         opkg update 2>&1 | while IFS= read -r line; do
@@ -325,7 +328,7 @@ progress_opkg_update() {
                     feed="${line%/Packages.gz*}"
                     n=$((n+1))
                     [ "$feeds" -gt 0 ] && progress_sub $(( (n > feeds ? feeds : n) * 100 / feeds ))
-                    progress_set "$pct" "Updating package lists: ${feed##*/}";;
+                    echo "${feed##*/}" > "$feedfile";;
             esac
         done
     ) &
@@ -336,10 +339,13 @@ progress_opkg_update() {
 
     while kill -0 "$upid" 2>/dev/null; do
         pct=$((pct + step))
-        [ "$pct" -ge "$((end-1))" ] && pct=$((start + (pct-start)/2))
-        progress_set "$pct" "Updating package lists..."
+        [ "$pct" -ge "$end" ] && pct=$((end-1))
+        [ "$pct" -lt "$start" ] && pct="$start"
+        feed="$(cat "$feedfile" 2>/dev/null)"
+        progress_set "$pct" "Updating package lists${feed:+: $feed}..."
         sleep 0.2
     done
+    rm -f "$feedfile"
 
     wait "$upid" 2>/dev/null || true
     progress_sub -
@@ -349,13 +355,13 @@ progress_opkg_update() {
 
 progress_opkg_packages() {
     mode="$1"; start="$2"; end="$3"; what="$4"; shift 4
-    pkgs="$*"
-    total=0; for _p in $pkgs; do total=$((total+1)); done
+    pkg_list="$*"  # Not pkgs, the main script keeps the plugin list in it.
+    total=0; for _p in $pkg_list; do total=$((total+1)); done
     [ "$total" -eq 0 ] && { progress_set "$end" "No $what to $mode"; return 0; }
     if [ "$mode" = "install" ]; then verb="Installing"; done_verb="Installed"; else verb="Removing"; done_verb="Removed"; fi
 
     i=0; ok=0; failed_pkgs=""
-    for pkg in $pkgs; do
+    for pkg in $pkg_list; do
         i=$((i+1))
         pct=$(( start + ((i-1) * (end-start) / total) ))  # Before the package, after it below.
         [ "$pct" -gt "$end" ] && pct="$end"
@@ -763,6 +769,7 @@ plan_progress() {
     fi
     T_TOTAL=$((T_SETTINGS + T_NET + T_SERVICES + n_remove * T_REMOVE + n_hooks * T_MYRESTORE))
     [ "$do_plugins" -eq 1 ] && T_TOTAL=$((T_TOTAL + n_feeds * T_FEED + T_UPDATE + n_local * T_LOCAL + n_plugins * T_PLUGIN))
+    [ "$n_feeds" -gt 0 ] && T_TOTAL=$((T_TOTAL + T_UPDATE))
     [ "$turbo" -eq 1 ] && T_TOTAL=$((T_TOTAL + T_FINISH))
     done_s=0
     log "Progress plan: $T_TOTAL s estimated, $n_feeds feeds, $n_local local, $n_plugins plugins, $n_remove to remove, $n_hooks myrestore.sh"
@@ -805,6 +812,12 @@ if [ "$do_plugins" -eq 1 ]; then
     log ""
     log "====================[ FAST MODE: PLUGIN RESTORE ]===================="
 
+    if [ -n "$feedmeta" ]; then
+        log "Running opkg update before feedmeta..."
+        next_phase "$T_UPDATE"
+        progress_opkg_update "$pct" "$PHASE_END"
+        pct="$PHASE_END"
+    fi
     next_phase $((n_feeds * T_FEED))
     if [ -n "$feedmeta" ]; then
         log "Installing feedmeta packages..."
