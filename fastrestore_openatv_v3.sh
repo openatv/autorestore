@@ -559,10 +559,24 @@ restart_network() {
     fi
 }
 
+# The folders in /media, each file system once: after flashing the drives can be at /media/sda1 instead of /media/hdd.
+media_names() {
+    seen=" "
+    for folder in /media/hdd /media/mmc /media/usb /media/backup /media/*; do
+        name="${folder##*/}"
+        case "$name" in autofs|audiocd|net) continue ;; esac
+        [ -d "$folder" ] || continue
+        id="$(stat -L -c %d:%i "$folder" 2>/dev/null)"
+        case "$seen" in *" $id "*) continue ;; esac
+        seen="$seen$id "
+        echo "$name"
+    done
+}
+
 install_local_ipk_progress() {
     start="$1"; end="$2"
     found=0
-    for i in hdd mmc usb backup; do
+    for i in $(media_names); do
         for dir in \
             "/media/${i}/images/ipk" \
             "/media/${i}/plugins" \
@@ -765,7 +779,7 @@ plan_progress() {
     n_hooks=$(count_words $hooks)
     n_local=0
     if [ "$do_plugins" -eq 1 ]; then
-        for i in hdd mmc usb backup; do
+        for i in $(media_names); do
             for dir in "/media/${i}/images/ipk" "/media/${i}/plugins" "/media/${i}/images/plugins"; do
                 for f in "$dir/"*.ipk; do [ -e "$f" ] && n_local=$((n_local+1)); done
             done
@@ -863,7 +877,7 @@ fi
 
 # After restart_services, the media are mounted by the restored fstab now.
 hooks=""
-for i in hdd mmc usb backup; do
+for i in $(media_names); do
     [ -e "/media/${i}/images/config/myrestore.sh" ] && hooks="$hooks $i"
 done
 log "myrestore.sh found on: ${hooks:-<none>}"
