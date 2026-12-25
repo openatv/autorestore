@@ -621,6 +621,10 @@ EOF
 
     command -v udevadm >/dev/null 2>&1 && {
         udevadm trigger --action=add
+        # Kernels without /sys/class/block: udevadm trigger finds no drives, so do it like /etc/init.d/udev.
+        if [ ! -d /sys/class/block ]; then
+            find /sys/block -name uevent | while IFS= read -r u; do echo add > "$u"; done
+        fi
         udevadm settle
     }
 
