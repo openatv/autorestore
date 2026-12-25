@@ -585,11 +585,8 @@ install_local_ipk_progress() {
             if ls "$dir/"*.ipk >/dev/null 2>&1; then
                 found=1
                 progress_set "$start" "Installing local packages from ${dir##/media/}..."
-                (
-                    opkg install "$dir/"*.ipk 2>&1 | while IFS= read -r line; do
-                        log "$line"
-                    done
-                ) &
+                # Not through a pipe: a service started by a package may keep it open, and this would wait for it.
+                opkg install "$dir/"*.ipk >>"$LOG" 2>&1 &
                 pid=$!
                 progress_track_pid "$pid" "$start" "$end" "Local packages from ${dir##/media/}"
                 wait "$pid" 2>/dev/null || true
@@ -883,9 +880,8 @@ done
 log "myrestore.sh found on: ${hooks:-<none>}"
 for i in $hooks; do
     next_phase "$T_MYRESTORE"
-    (
-        . "/media/${i}/images/config/myrestore.sh" 2>&1 | while IFS= read -r line; do log "$line"; done
-    ) &
+    # Not through a pipe, see install_local_ipk_progress.
+    ( . "/media/${i}/images/config/myrestore.sh" ) >>"$LOG" 2>&1 &
     hp=$!
     progress_track_pid "$hp" "$pct" "$PHASE_END" "myrestore.sh from $i"
     wait "$hp" 2>/dev/null || true
