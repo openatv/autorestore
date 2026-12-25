@@ -608,6 +608,8 @@ restart_services() {
 
         log "Unmounting $dev on $mp ..."
         umount "$mp" 2>&1 | while IFS= read -r m; do log "$m"; done
+        # The restored fstab may use another folder. Samba keeps the share of an auto-mounted drive as long as its folder exists.
+        [ -e "/tmp/.automount-${mp##*/}" ] && rmdir "$mp" 2>/dev/null
     done <<EOF
 $mounts
 EOF
