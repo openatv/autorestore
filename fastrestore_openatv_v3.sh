@@ -199,6 +199,9 @@ T_PLUGIN=5
 T_REMOVE=2
 T_MYRESTORE=10
 T_FINISH=5
+# opkg can install all packages it is able to with one call, that saves the start of opkg for every package.
+opkg_continue=0
+opkg --help 2>&1 | grep -q -e '--continue-on-error' && { opkg_continue=1; T_PLUGIN=2; }
 
 sanitize_and_trunc() {
     msg="$(printf '%s' "$*" | tr '\n' ' ')"
@@ -353,12 +356,37 @@ progress_opkg_update() {
 }
 
 
+# One call for all packages. The progress is the number of packages opkg has already unpacked.
+progress_opkg_install_all() {
+    start="$1"; end="$2"; what="$3"; shift 3
+    TMPLOG=/tmp/opkg_install_all.log
+    progress_set "$start" "Installing $# $what..."
+    opkg --continue-on-error --force-overwrite install "$@" >"$TMPLOG" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        n=0
+        for _p in "$@"; do [ -e "/var/lib/opkg/info/$_p.control" ] && n=$((n+1)); done
+        progress_sub $(( n * 100 / $# ))
+        progress_set $(( start + n * (end-start) / $# )) "Installing $# $what..."
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null || true
+    while IFS= read -r line; do log "$line"; done <"$TMPLOG"
+    rm -f "$TMPLOG"
+}
+
 progress_opkg_packages() {
     mode="$1"; start="$2"; end="$3"; what="$4"; shift 4
     pkg_list="$*"  # Not pkgs, the main script keeps the plugin list in it.
     total=0; for _p in $pkg_list; do total=$((total+1)); done
     [ "$total" -eq 0 ] && { progress_set "$end" "No $what to $mode"; return 0; }
     if [ "$mode" = "install" ]; then verb="Installing"; done_verb="Installed"; else verb="Removing"; done_verb="Removed"; fi
+
+    all_at_once=0
+    if [ "$mode" = "install" ] && [ "$total" -gt 1 ] && [ "$opkg_continue" -eq 1 ]; then
+        progress_opkg_install_all "$start" "$end" "$what" $pkg_list
+        all_at_once=1; start="$end"  # Only the check is left.
+    fi
 
     i=0; ok=0; failed_pkgs=""
     for pkg in $pkg_list; do
@@ -369,17 +397,19 @@ progress_opkg_packages() {
         short="${short#extensions-}"
         short="${short#systemplugins-}"
         label="$verb $what $i of $total: $short"
-        progress_sub $(( (i-1) * 100 / total ))
-        progress_set "$pct" "$label"
+        if [ "$all_at_once" -eq 0 ]; then
+            progress_sub $(( (i-1) * 100 / total ))
+            progress_set "$pct" "$label"
 
-        TMPLOG=/tmp/opkg_${mode}_${pkg}.log
-        if [ "$mode" = "install" ]; then
-            opkg --force-overwrite install "$pkg" >"$TMPLOG" 2>&1
-        else
-            opkg --autoremove --force-depends remove "$pkg" >"$TMPLOG" 2>&1
+            TMPLOG=/tmp/opkg_${mode}_${pkg}.log
+            if [ "$mode" = "install" ]; then
+                opkg --force-overwrite install "$pkg" >"$TMPLOG" 2>&1
+            else
+                opkg --autoremove --force-depends remove "$pkg" >"$TMPLOG" 2>&1
+            fi
+            while IFS= read -r line; do log "$line"; done <"$TMPLOG"
+            rm -f "$TMPLOG"
         fi
-        while IFS= read -r line; do log "$line"; done <"$TMPLOG"
-        rm -f "$TMPLOG"
 
         # Not the exit code: every opkg call configures all unpacked packages again and fails for any of them.
         # Unpacked (postinst failed) counts as not installed.
@@ -388,7 +418,7 @@ progress_opkg_packages() {
             *" installed") installed=1 ;;
         esac
         pct_done=$(( start + (i * (end-start) / total) ))
-        progress_sub $(( i * 100 / total ))
+        [ "$all_at_once" -eq 0 ] && progress_sub $(( i * 100 / total ))
         if { [ "$mode" = "install" ] && [ "$installed" -eq 1 ]; } || { [ "$mode" = "remove" ] && [ "$installed" -eq 0 ]; }; then
             ok=$((ok+1))
             progress_set "$pct_done" "$label"
