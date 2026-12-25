@@ -559,10 +559,24 @@ restart_network() {
     fi
 }
 
+# The folders in /media, each file system once: after flashing the drives can be at /media/sda1 instead of /media/hdd.
+media_names() {
+    seen=" "
+    for folder in /media/hdd /media/mmc /media/usb /media/backup /media/*; do
+        name="${folder##*/}"
+        case "$name" in autofs|audiocd|net) continue ;; esac
+        [ -d "$folder" ] || continue
+        id="$(stat -L -c %d:%i "$folder" 2>/dev/null)"
+        case "$seen" in *" $id "*) continue ;; esac
+        seen="$seen$id "
+        echo "$name"
+    done
+}
+
 install_local_ipk_progress() {
     start="$1"; end="$2"
     found=0
-    for i in hdd mmc usb backup; do
+    for i in $(media_names); do
         for dir in \
             "/media/${i}/images/ipk" \
             "/media/${i}/plugins" \
@@ -571,11 +585,8 @@ install_local_ipk_progress() {
             if ls "$dir/"*.ipk >/dev/null 2>&1; then
                 found=1
                 progress_set "$start" "Installing local packages from ${dir##/media/}..."
-                (
-                    opkg install "$dir/"*.ipk 2>&1 | while IFS= read -r line; do
-                        log "$line"
-                    done
-                ) &
+                # Not through a pipe: a service started by a package may keep it open, and this would wait for it.
+                opkg install "$dir/"*.ipk >>"$LOG" 2>&1 &
                 pid=$!
                 progress_track_pid "$pid" "$start" "$end" "Local packages from ${dir##/media/}"
                 wait "$pid" 2>/dev/null || true
@@ -621,6 +632,10 @@ EOF
 
     command -v udevadm >/dev/null 2>&1 && {
         udevadm trigger --action=add
+        # Kernels without /sys/class/block: udevadm trigger finds no drives, so do it like /etc/init.d/udev.
+        if [ ! -d /sys/class/block ]; then
+            find /sys/block -name uevent | while IFS= read -r u; do echo add > "$u"; done
+        fi
         udevadm settle
     }
 
@@ -761,7 +776,7 @@ plan_progress() {
     n_hooks=$(count_words $hooks)
     n_local=0
     if [ "$do_plugins" -eq 1 ]; then
-        for i in hdd mmc usb backup; do
+        for i in $(media_names); do
             for dir in "/media/${i}/images/ipk" "/media/${i}/plugins" "/media/${i}/images/plugins"; do
                 for f in "$dir/"*.ipk; do [ -e "$f" ] && n_local=$((n_local+1)); done
             done
@@ -859,15 +874,14 @@ fi
 
 # After restart_services, the media are mounted by the restored fstab now.
 hooks=""
-for i in hdd mmc usb backup; do
+for i in $(media_names); do
     [ -e "/media/${i}/images/config/myrestore.sh" ] && hooks="$hooks $i"
 done
 log "myrestore.sh found on: ${hooks:-<none>}"
 for i in $hooks; do
     next_phase "$T_MYRESTORE"
-    (
-        . "/media/${i}/images/config/myrestore.sh" 2>&1 | while IFS= read -r line; do log "$line"; done
-    ) &
+    # Not through a pipe, see install_local_ipk_progress.
+    ( . "/media/${i}/images/config/myrestore.sh" ) >>"$LOG" 2>&1 &
     hp=$!
     progress_track_pid "$hp" "$pct" "$PHASE_END" "myrestore.sh from $i"
     wait "$hp" 2>/dev/null || true
