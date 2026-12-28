@@ -199,6 +199,7 @@ T_PLUGIN=5
 T_REMOVE=2
 T_MYRESTORE=10
 T_FINISH=5
+OPKG_INFO=/var/lib/opkg/info
 # opkg can install all packages it is able to with one call, that saves the start of opkg for every package.
 opkg_continue=0
 opkg --help 2>&1 | grep -q -e '--continue-on-error' && { opkg_continue=1; T_PLUGIN=2; }
@@ -356,19 +357,38 @@ progress_opkg_update() {
 }
 
 
-# One call for all packages. The progress is the number of packages opkg has already unpacked.
+# The name of a package as shown on the card.
+short_name() {
+    short="${1#enigma2-plugin-}"
+    short="${short#extensions-}"
+    short="${short#systemplugins-}"
+}
+
+# One call for all packages. opkg writes the control file of a package right before it unpacks the files of it,
+# so a new one tells which package is being installed. The output of opkg is no help, it is buffered.
 progress_opkg_install_all() {
     start="$1"; end="$2"; what="$3"; shift 3
     TMPLOG=/tmp/opkg_install_all.log
-    progress_set "$start" "Installing $# $what..."
+    count=$#; n=0; waiting=""
+    for _p in "$@"; do
+        if [ -e "$OPKG_INFO/$_p.control" ]; then n=$((n+1)); else waiting="$waiting $_p"; fi
+    done
+    progress_sub $(( n * 100 / count ))
+    progress_set $(( start + n * (end-start) / count )) "Installing $count $what..."
     opkg --continue-on-error --force-overwrite install "$@" >"$TMPLOG" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
-        n=0
-        for _p in "$@"; do [ -e "/var/lib/opkg/info/$_p.control" ] && n=$((n+1)); done
-        progress_sub $(( n * 100 / $# ))
-        progress_set $(( start + n * (end-start) / $# )) "Installing $# $what..."
-        sleep 1
+        still=""
+        for _p in $waiting; do
+            [ -e "$OPKG_INFO/$_p.control" ] || { still="$still $_p"; continue; }
+            short_name "$_p"
+            progress_sub $(( n * 100 / count ))
+            progress_set $(( start + n * (end-start) / count )) "Installing $what $((n+1)) of $count: $short"
+            n=$((n+1))
+            kill -0 "$pid" 2>/dev/null && sleep 0.2  # Each name stays readable, but only while opkg is still at work.
+        done
+        waiting="$still"
+        sleep 0.2
     done
     wait "$pid" 2>/dev/null || true
     while IFS= read -r line; do log "$line"; done <"$TMPLOG"
@@ -393,10 +413,10 @@ progress_opkg_packages() {
         i=$((i+1))
         pct=$(( start + ((i-1) * (end-start) / total) ))  # Before the package, after it below.
         [ "$pct" -gt "$end" ] && pct="$end"
-        short="${pkg#enigma2-plugin-}"
-        short="${short#extensions-}"
-        short="${short#systemplugins-}"
+        short_name "$pkg"
         label="$verb $what $i of $total: $short"
+        fail_label="$label failed"
+        [ "$all_at_once" -eq 1 ] && label="Checking $what $i of $total: $short"
         if [ "$all_at_once" -eq 0 ]; then
             progress_sub $(( (i-1) * 100 / total ))
             progress_set "$pct" "$label"
@@ -425,7 +445,7 @@ progress_opkg_packages() {
         else
             failed_pkgs="$failed_pkgs $pkg"
             log "FAILED: $mode $pkg"
-            progress_fail "$pct_done" "$label failed"
+            progress_fail "$pct_done" "$fail_label"
         fi
     done
     progress_sub -
